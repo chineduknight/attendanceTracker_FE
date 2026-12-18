@@ -123,10 +123,12 @@ export const financeRequest = {
   LEDGER_CASHBOOK: "/finance/:organisationId/ledger/accounts/:accountId/cashbook",
   LEDGER_BALANCES: "/finance/:organisationId/ledger/balances",
   LEDGER_SUMMARY: "/finance/:organisationId/ledger/summary",
-  // Financial Report v1: readiness preview, and the Excel/PDF download as
-  // authenticated bytes (never a URL). Gated behind config/ledgerReports.
+  // Financial Report v1: readiness preview, and the Excel/PDF download. The
+  // download is an authenticated POST for a short-lived signed link (the
+  // server checks the report first), which the browser then opens itself so
+  // the file keeps the server's name. Gated behind config/ledgerReports.
   LEDGER_FINANCIAL_REPORT: "/finance/:organisationId/ledger/reports/financial",
-  LEDGER_FINANCIAL_REPORT_EXPORT: "/finance/:organisationId/ledger/reports/financial/export",
+  LEDGER_FINANCIAL_REPORT_DOWNLOAD_LINK: "/finance/:organisationId/ledger/reports/financial/download-link",
   // F3-3 allocation posting (finance.manage) and F3-4 reads (finance.view).
   // Gated behind config/ledgerF3Allocations and config/ledgerF3Reconciliation.
   LEDGER_ALLOCATIONS: "/finance/:organisationId/ledger/allocations",

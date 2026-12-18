@@ -77,15 +77,9 @@ export interface FinancialReportAvailability {
   downloads: Record<FinancialReportFormat, boolean>;
 }
 
-export const FINANCIAL_REPORT_FORMATS: Record<
-  FinancialReportFormat,
-  { label: string; contentType: string }
-> = {
-  xlsx: {
-    label: "Excel",
-    contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  },
-  pdf: { label: "PDF", contentType: "application/pdf" },
+export const FINANCIAL_REPORT_FORMATS: Record<FinancialReportFormat, { label: string }> = {
+  xlsx: { label: "Excel" },
+  pdf: { label: "PDF" },
 };
 
 export const FINANCIAL_REPORT_FORMAT_ORDER: readonly FinancialReportFormat[] = ["xlsx", "pdf"];
@@ -426,7 +420,7 @@ export const summaryPeriodIssue = (
 /* Files                                                              */
 /* ------------------------------------------------------------------ */
 
-/** The documented name, used when the server's header can't be read. */
+/** The name the server gives the file (shown once the download starts). */
 export const financialReportFileName = (
   period: FinancialReportPeriod,
   format: FinancialReportFormat,
@@ -437,34 +431,30 @@ export const financialReportFileName = (
   return `Financial_Report_${period.from}_to_${period.to}${suffix}.${format}`;
 };
 
-const SAFE_FILE_NAME = /^[A-Za-z0-9][\w.-]{0,149}$/;
+// A signed pass: JWT characters, percent-encoded by the server.
+const DOWNLOAD_TOKEN = /^[A-Za-z0-9._~%-]{1,2048}$/;
 
 /**
- * The attachment name from a Content-Disposition header, or null. The header
- * is only readable same-origin or when CORS exposes it. Only a plain name
- * (letters, digits, `_ . -`) with the right extension is used, so a header
- * can never pick a path or another file type.
+ * The absolute URL to hand to the browser for a download link the server
+ * issued, or null. The browser then downloads the file ITSELF, so it keeps
+ * the server's file name in every browser (some mobile browsers drop the name
+ * of a file saved from a blob). Only the exact download route of THIS
+ * organisation with a well-formed token is accepted, so an unexpected answer
+ * never sends the browser anywhere else.
  */
-export const attachmentFileName = (
-  header: unknown,
-  format: FinancialReportFormat,
+export const financialReportDownloadUrl = (
+  apiBaseUrl: string | undefined,
+  organisationId: string,
+  data: unknown,
 ): string | null => {
-  if (typeof header !== "string") return null;
-  const encoded = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header)?.[1];
-  const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(header)?.[1];
-  let name: string | undefined;
-  try {
-    name = encoded ? decodeURIComponent(encoded.trim()) : plain?.trim();
-  } catch {
-    name = undefined;
-  }
-  return name && SAFE_FILE_NAME.test(name) && name.endsWith(`.${format}`) ? name : null;
+  const base = (apiBaseUrl ?? "").replace(/\/+$/, "");
+  if (!/^https?:\/\/[^/]/i.test(base)) return null;
+  const downloadPath = (data as { downloadPath?: unknown } | null)?.downloadPath;
+  if (typeof downloadPath !== "string") return null;
+  const prefix = `/finance/${encodeURIComponent(organisationId)}/ledger/reports/financial/download?token=`;
+  if (!downloadPath.startsWith(prefix) || !DOWNLOAD_TOKEN.test(downloadPath.slice(prefix.length))) return null;
+  return `${base}${downloadPath}`;
 };
-
-/** True when a response's Content-Type is the format's own type. */
-export const isFormatContentType = (contentType: unknown, format: FinancialReportFormat): boolean =>
-  typeof contentType === "string" &&
-  contentType.split(";")[0].trim().toLowerCase() === FINANCIAL_REPORT_FORMATS[format].contentType;
 
 /* ------------------------------------------------------------------ */
 /* Refusals                                                           */

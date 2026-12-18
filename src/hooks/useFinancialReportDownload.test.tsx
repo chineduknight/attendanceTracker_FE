@@ -6,13 +6,21 @@ import {
   FINANCIAL_REPORT_EXPORT_TIMEOUT_MS,
   useFinancialReportDownload,
 } from "hooks/useFinancialReportDownload";
-import { saveBlob } from "helpers/saveBlob";
+import { openDownloadUrl } from "helpers/openDownloadUrl";
 
-jest.mock("helpers/saveBlob", () => ({ saveBlob: jest.fn() }));
+// The real shared instance; only the API base is pinned (.env is not in git).
+jest.mock("services/api", () => {
+  const actual = jest.requireActual("services/api");
+  return { __esModule: true, ...actual, default: actual.default, baseURL: "https://api.example.test/api" };
+});
+jest.mock("helpers/openDownloadUrl", () => ({ openDownloadUrl: jest.fn() }));
 jest.mock("react-toastify", () => ({ toast: { error: jest.fn() } }));
 
 const PERIOD = { from: "2026-09-01", to: "2026-09-30" };
-const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const API = "https://api.example.test/api";
+const TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1In0.c2ln";
+const downloadPath = (organisationId = "org1") =>
+  `/finance/${organisationId}/ledger/reports/financial/download?token=${TOKEN}`;
 
 /**
  * The real shared instance (with its interceptors), with only the transport
@@ -21,14 +29,23 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 const adapter = jest.fn<Promise<unknown>, [AxiosRequestConfig]>();
 const originalAdapter = axiosInstance.defaults.adapter;
 
-const ok = (config: AxiosRequestConfig, data: unknown, headers: Record<string, string>) => ({
+const ok = (config: AxiosRequestConfig, data: unknown) => ({
   data,
   status: 200,
   statusText: "OK",
-  headers,
+  headers: { "content-type": "application/json; charset=utf-8" },
   config,
   request: {},
 });
+// What the server answers for a link.
+const issued = (config: AxiosRequestConfig, organisationId = "org1") =>
+  ok(config, {
+    data: {
+      downloadPath: downloadPath(organisationId),
+      fileName: "ignored-by-the-app.pdf",
+      expiresAt: "2026-09-30T10:05:00.000Z",
+    },
+  });
 
 const refusal = (config: AxiosRequestConfig, status: number, body: Record<string, string>) =>
   Promise.reject(
@@ -38,7 +55,7 @@ const refusal = (config: AxiosRequestConfig, status: number, body: Record<string
       response: {
         status,
         headers: { "content-type": "application/json; charset=utf-8" },
-        data: new Blob([JSON.stringify(body)], { type: "application/json" }),
+        data: body,
         config,
       },
     }),
@@ -61,100 +78,83 @@ const render = (organisationId = "org1") =>
   renderHook(() => useFinancialReportDownload(organisationId, PERIOD));
 
 describe("useFinancialReportDownload", () => {
-  it("fetches the file through the authenticated instance, never with the token in the URL", async () => {
-    adapter.mockImplementation(async (config) =>
-      ok(config, new Blob(["xlsx-bytes"], { type: XLSX }), { "content-type": XLSX }),
-    );
+  it("asks for a link through the authenticated instance, then lets the browser download it", async () => {
+    adapter.mockImplementation(async (config) => issued(config));
     const { result } = render();
     await act(() => result.current.download("xlsx"));
 
     expect(adapter).toHaveBeenCalledTimes(1);
     const config = adapter.mock.calls[0][0];
-    expect(config.url).toBe(
-      "/finance/org1/ledger/reports/financial/export?from=2026-09-01&to=2026-09-30&format=xlsx",
-    );
+    expect(config.method).toBe("post");
+    expect(config.url).toBe("/finance/org1/ledger/reports/financial/download-link");
+    expect(JSON.parse(config.data as string)).toEqual({ from: "2026-09-01", to: "2026-09-30", format: "xlsx" });
     expect(config.url).not.toContain("secret-token");
     expect((config.headers as Record<string, string>).Authorization).toBe("Bearer secret-token");
-    expect((config.headers as Record<string, string>).Accept).toBe(`${XLSX}, application/json`);
-    expect(config.responseType).toBe("blob");
+    expect(config.responseType).toBeUndefined();
     expect(config.timeout).toBe(FINANCIAL_REPORT_EXPORT_TIMEOUT_MS);
 
-    // Cross-origin, Content-Disposition is not readable: the documented name.
-    expect(saveBlob).toHaveBeenCalledTimes(1);
-    const [blob, name] = (saveBlob as jest.Mock).mock.calls[0];
-    expect(blob).toBeInstanceOf(Blob);
-    expect(name).toBe("Financial_Report_2026-09-01_to_2026-09-30.xlsx");
-    expect(result.current.savedFileName).toBe(name);
+    // The browser downloads it itself: the server's file name, in every browser.
+    expect(openDownloadUrl).toHaveBeenCalledTimes(1);
+    expect(openDownloadUrl).toHaveBeenCalledWith(`${API}${downloadPath()}`);
+    expect(result.current.startedFileName).toBe("Financial_Report_2026-09-01_to_2026-09-30.xlsx");
     expect(result.current.active).toBeNull();
     expect(result.current.failure).toBeNull();
   });
 
-  it("uses the server's file name when its header is readable", async () => {
-    adapter.mockImplementation(async (config) =>
-      ok(config, new Blob(["%PDF"], { type: "application/pdf" }), {
-        "content-type": "application/pdf",
-        "content-disposition": 'attachment; filename="Financial_Report_2026-09-01_to_2026-09-30.pdf"',
-      }),
-    );
+  it("sends the chosen layout only for the PDF, and names a category PDF as the server does", async () => {
+    adapter.mockImplementation(async (config) => issued(config));
     const { result } = render();
     await act(() => result.current.download("pdf"));
-    expect(adapter.mock.calls[0][0].url).toBe(
-      "/finance/org1/ledger/reports/financial/export?from=2026-09-01&to=2026-09-30&format=pdf&layout=transactions",
-    );
-    expect((saveBlob as jest.Mock).mock.calls[0][1]).toBe("Financial_Report_2026-09-01_to_2026-09-30.pdf");
-  });
+    expect(JSON.parse(adapter.mock.calls[0][0].data as string)).toEqual({
+      from: "2026-09-01",
+      to: "2026-09-30",
+      format: "pdf",
+      layout: "transactions",
+    });
+    expect(result.current.startedFileName).toBe("Financial_Report_2026-09-01_to_2026-09-30.pdf");
 
-  it("sends the chosen layout only for the PDF, and names a category PDF as documented", async () => {
-    adapter.mockImplementation(async (config) =>
-      ok(config, new Blob(["%PDF"], { type: "application/pdf" }), { "content-type": "application/pdf" }),
-    );
-    const { result } = render();
     await act(() => result.current.download("pdf", "categories"));
-
-    expect(adapter.mock.calls[0][0].url).toBe(
-      "/finance/org1/ledger/reports/financial/export?from=2026-09-01&to=2026-09-30&format=pdf&layout=categories",
-    );
-    // Content-Disposition is not readable cross-origin: the documented suffix.
-    expect((saveBlob as jest.Mock).mock.calls[0][1]).toBe(
-      "Financial_Report_2026-09-01_to_2026-09-30_by_category.pdf",
-    );
+    expect(JSON.parse(adapter.mock.calls[1][0].data as string)).toMatchObject({ format: "pdf", layout: "categories" });
+    expect(result.current.startedFileName).toBe("Financial_Report_2026-09-01_to_2026-09-30_by_category.pdf");
   });
 
   it("never sends a layout with the workbook", async () => {
-    adapter.mockImplementation(async (config) =>
-      ok(config, new Blob(["x"], { type: XLSX }), { "content-type": XLSX }),
-    );
+    adapter.mockImplementation(async (config) => issued(config));
     const { result } = render();
     await act(() => result.current.download("xlsx", "categories"));
-    expect(adapter.mock.calls[0][0].url).toBe(
-      "/finance/org1/ledger/reports/financial/export?from=2026-09-01&to=2026-09-30&format=xlsx",
-    );
+    expect(JSON.parse(adapter.mock.calls[0][0].data as string)).toEqual({
+      from: "2026-09-01",
+      to: "2026-09-30",
+      format: "xlsx",
+    });
   });
 
   it("scopes the request to the organisation", async () => {
-    adapter.mockImplementation(async (config) =>
-      ok(config, new Blob(["x"], { type: XLSX }), { "content-type": XLSX }),
-    );
+    adapter.mockImplementation(async (config) => issued(config, "org2"));
     const { result } = render("org2");
     await act(() => result.current.download("xlsx"));
-    expect(adapter.mock.calls[0][0].url).toMatch(/^\/finance\/org2\/ledger\/reports\/financial\/export\?/);
+    expect(adapter.mock.calls[0][0].url).toBe("/finance/org2/ledger/reports/financial/download-link");
+    expect(openDownloadUrl).toHaveBeenCalledWith(`${API}${downloadPath("org2")}`);
   });
 
-  it("saves nothing when the body is not the expected file", async () => {
-    adapter.mockImplementation(async (config) =>
-      ok(config, new Blob(['{"data":{}}'], { type: "application/json" }), { "content-type": "application/json" }),
-    );
+  it.each([
+    ["no link", { data: {} }],
+    ["another organisation's link", { data: { downloadPath: downloadPath("org2") } }],
+    ["a link to somewhere else", { data: { downloadPath: `https://evil.test${downloadPath()}` } }],
+  ])("opens nothing when the answer has %s", async (_label, body) => {
+    adapter.mockImplementation(async (config) => ok(config, body));
     const { result } = render();
     await act(() => result.current.download("xlsx"));
-    expect(saveBlob).not.toHaveBeenCalled();
+    expect(openDownloadUrl).not.toHaveBeenCalled();
+    expect(result.current.startedFileName).toBeNull();
     expect(result.current.failure).toMatchObject({
       format: "xlsx",
-      message: "The server didn't send an Excel file, so nothing was saved.",
+      message: "The server didn't send a download link for the Excel file, so nothing was downloaded.",
       retryable: true,
     });
   });
 
-  it("reads a JSON refusal out of the Blob", async () => {
+  it("shows the server's refusal as sent", async () => {
     adapter.mockImplementation((config) =>
       refusal(config, 422, {
         error: "This report is incomplete, so it cannot be exported as a financial statement. Cash box has no known balance.",
@@ -163,7 +163,7 @@ describe("useFinancialReportDownload", () => {
     );
     const { result } = render();
     await act(() => result.current.download("xlsx"));
-    expect(saveBlob).not.toHaveBeenCalled();
+    expect(openDownloadUrl).not.toHaveBeenCalled();
     expect(result.current.failure).toEqual({
       format: "xlsx",
       layout: null,
@@ -194,6 +194,7 @@ describe("useFinancialReportDownload", () => {
     expect(useGlobalStore.getState().user).toEqual(EMPTY_USER);
     expect(result.current.failure).toBeNull();
     expect(result.current.active).toBeNull();
+    expect(openDownloadUrl).not.toHaveBeenCalled();
   });
 
   it("starts one request at a time", async () => {
@@ -201,7 +202,7 @@ describe("useFinancialReportDownload", () => {
     adapter.mockImplementation(
       (config) =>
         new Promise((resolve) => {
-          finish = () => resolve(ok(config, new Blob(["x"], { type: XLSX }), { "content-type": XLSX }));
+          finish = () => resolve(issued(config));
         }),
     );
     const { result } = render();
@@ -218,17 +219,17 @@ describe("useFinancialReportDownload", () => {
       await first;
     });
     expect(result.current.active).toBeNull();
-    expect(saveBlob).toHaveBeenCalledTimes(1);
+    expect(openDownloadUrl).toHaveBeenCalledTimes(1);
   });
 
-  it("cancels a download in flight when the screen goes away, and saves nothing", async () => {
+  it("cancels the link request when the screen goes away, and opens nothing", async () => {
     // The global interceptor logs the cancellation's sanitised code.
     jest.spyOn(console, "error").mockImplementation(() => undefined);
     let finish: () => void = () => undefined;
     adapter.mockImplementation(
       (config) =>
         new Promise((resolve) => {
-          finish = () => resolve(ok(config, new Blob(["x"], { type: XLSX }), { "content-type": XLSX }));
+          finish = () => resolve(issued(config));
         }),
     );
     const { result, unmount } = render();
@@ -241,6 +242,6 @@ describe("useFinancialReportDownload", () => {
     expect(adapter.mock.calls[0][0].signal?.aborted).toBe(true);
     finish();
     await pending;
-    expect(saveBlob).not.toHaveBeenCalled();
+    expect(openDownloadUrl).not.toHaveBeenCalled();
   });
 });
