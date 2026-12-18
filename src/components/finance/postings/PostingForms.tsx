@@ -492,13 +492,6 @@ export const ReceiptForm = ({
         <MethodChips value={into.method} onChange={into.setMethod} hint={into.hint} />
         <PostingDateField context={context} value={businessDate} onChange={setBusinessDate} />
         <TextField
-          label="Received from"
-          value={counterpartyName}
-          onChange={setCounterpartyName}
-          maxLength={POSTING_TEXT_LIMITS.counterpartyName}
-          helper="Optional."
-        />
-        <TextField
           label="Description"
           value={note}
           onChange={setNote}
@@ -506,6 +499,13 @@ export const ReceiptForm = ({
           helper="This description will appear on the financial report."
           required
           multiline
+        />
+        <TextField
+          label="Received from"
+          value={counterpartyName}
+          onChange={setCounterpartyName}
+          maxLength={POSTING_TEXT_LIMITS.counterpartyName}
+          helper="Optional."
         />
         <AddDetails
           filled={Boolean(externalReference || evidenceReference || reference)}

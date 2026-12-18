@@ -1,26 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import axiosInstance from "services/api";
+import axiosInstance, { baseURL } from "services/api";
 import { financeRequest } from "services/api/request";
 import { convertParamsToString } from "helpers/stringManipulations";
-import { reportQuery } from "helpers/ledgerReports";
 import {
-  attachmentFileName,
   FINANCIAL_REPORT_FORMATS,
+  financialReportDownloadUrl,
   financialReportFailure,
   FinancialReportFailure,
   financialReportFileName,
   FinancialReportFormat,
   FinancialReportLayout,
   FinancialReportPeriod,
-  isFormatContentType,
   readFinancialReportErrorBody,
 } from "helpers/financialReport";
-import { saveBlob } from "helpers/saveBlob";
+import { openDownloadUrl } from "helpers/openDownloadUrl";
 
 /**
- * Generous on purpose: on a small server (Render Free) the workbook is read
- * from one snapshot and written in full before the first byte is sent, and a
- * cold start comes first. The server's own read limit is 20 s.
+ * Generous on purpose: before issuing a link the server reads and checks the
+ * whole report from one snapshot, on a small server (Render Free) after a
+ * cold start. The server's own read limit is 20 s.
  */
 export const FINANCIAL_REPORT_EXPORT_TIMEOUT_MS = 120_000;
 
@@ -33,12 +31,16 @@ export type FinancialReportDownloadFailure = FinancialReportFailure & {
 /**
  * One Financial Report download at a time, for one organisation and period.
  *
- * The file is fetched through the shared Axios instance, so the bearer token
- * goes in its header (never the URL) and a 401 signs out as everywhere else.
- * The server stays authoritative: the books may have changed since the
- * preview, so its refusal is shown as sent. Leaving the screen cancels a
- * request in flight, so an earlier organisation's or period's file is never
- * saved after a switch.
+ * The app asks the server for a short-lived download link through the shared
+ * Axios instance (bearer token in its header, never the URL; a 401 signs out
+ * as everywhere else). The server reads and checks the report first, so its
+ * refusals (incomplete, too large, busy, ...) arrive here as JSON and are
+ * shown as sent: the books may have changed since the preview. Then the
+ * BROWSER opens the link and downloads the file itself, so the file keeps the
+ * server's name in every browser; some mobile browsers (Opera, Opera Mini,
+ * in-app browsers) drop the name of a file the app saves from a blob.
+ * Leaving the screen before the link arrives cancels the request, so an
+ * earlier organisation's or period's file is never opened after a switch.
  */
 export const useFinancialReportDownload = (
   organisationId: string,
@@ -46,7 +48,7 @@ export const useFinancialReportDownload = (
 ) => {
   const [active, setActive] = useState<FinancialReportFormat | null>(null);
   const [failure, setFailure] = useState<FinancialReportDownloadFailure | null>(null);
-  const [savedFileName, setSavedFileName] = useState<string | null>(null);
+  const [startedFileName, setStartedFileName] = useState<string | null>(null);
   // REPORT_PDF_DISABLED is not transient: once refused, the PDF is not offered again.
   const [pdfRefused, setPdfRefused] = useState(false);
   // A ref, not state: a second click in the same tick must not start a second request.
@@ -65,41 +67,30 @@ export const useFinancialReportDownload = (
       controller.current = abort;
       setActive(format);
       setFailure(null);
-      setSavedFileName(null);
+      setStartedFileName(null);
       // Only the PDF takes a layout; a stray one never reaches the workbook.
       const pdfLayout = format === "pdf" ? layout ?? "transactions" : null;
-      const { contentType, label } = FINANCIAL_REPORT_FORMATS[format];
-      const url =
-        convertParamsToString(financeRequest.LEDGER_FINANCIAL_REPORT_EXPORT, { organisationId }) +
-        reportQuery({ from, to, format, layout: pdfLayout ?? undefined });
+      const url = convertParamsToString(financeRequest.LEDGER_FINANCIAL_REPORT_DOWNLOAD_LINK, { organisationId });
       try {
-        const response = await axiosInstance.get(url, {
-          responseType: "blob",
-          timeout: FINANCIAL_REPORT_EXPORT_TIMEOUT_MS,
-          signal: abort.signal,
-          headers: { Accept: `${contentType}, application/json` },
-        });
+        const response = await axiosInstance.post(
+          url,
+          { from, to, format, ...(pdfLayout ? { layout: pdfLayout } : {}) },
+          { timeout: FINANCIAL_REPORT_EXPORT_TIMEOUT_MS, signal: abort.signal },
+        );
         if (abort.signal.aborted) return;
-        const blob: unknown = response.data;
-        if (
-          !(blob instanceof Blob) ||
-          blob.size === 0 ||
-          !isFormatContentType(response.headers?.["content-type"] ?? blob.type, format)
-        ) {
+        const target = financialReportDownloadUrl(baseURL, organisationId, response.data?.data);
+        if (!target) {
           setFailure({
             format,
             layout: pdfLayout,
             code: null,
             retryable: true,
-            message: `The server didn't send ${format === "xlsx" ? "an" : "a"} ${label} file, so nothing was saved.`,
+            message: `The server didn't send a download link for the ${FINANCIAL_REPORT_FORMATS[format].label} file, so nothing was downloaded.`,
           });
           return;
         }
-        const fileName =
-          attachmentFileName(response.headers?.["content-disposition"], format) ??
-          financialReportFileName({ from, to }, format, pdfLayout ?? undefined);
-        saveBlob(blob, fileName);
-        setSavedFileName(fileName);
+        openDownloadUrl(target);
+        setStartedFileName(financialReportFileName({ from, to }, format, pdfLayout ?? undefined));
       } catch (error) {
         if (abort.signal.aborted) return;
         const body = await readFinancialReportErrorBody(
@@ -117,5 +108,5 @@ export const useFinancialReportDownload = (
     [organisationId, from, to],
   );
 
-  return { download, active, failure, savedFileName, pdfRefused };
+  return { download, active, failure, startedFileName, pdfRefused };
 };
