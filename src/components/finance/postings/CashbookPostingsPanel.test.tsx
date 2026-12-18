@@ -1350,6 +1350,16 @@ describe("shorter forms", () => {
     expect(screen.queryByLabelText("Note")).not.toBeInTheDocument();
   });
 
+  it("asks for the required description before the optional payer on Money in", async () => {
+    renderPanel();
+    await openReceipt();
+    const description = screen.getByLabelText("Description (required)");
+    const receivedFrom = screen.getByLabelText("Received from");
+    expect(
+      description.compareDocumentPosition(receivedFrom) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it("shows and accepts the description at a phone width", async () => {
     const originalWidth = window.innerWidth;
     window.innerWidth = 375;
