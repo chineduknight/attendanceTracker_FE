@@ -158,7 +158,7 @@ const PeriodDownloads = ({
   period: FinancialReportPeriod;
   report: FinancialReportPreview;
 }) => {
-  const { download, active, failure, savedFileName, pdfRefused } = useFinancialReportDownload(
+  const { download, active, failure, startedFileName, pdfRefused } = useFinancialReportDownload(
     organisationId,
     period,
   );
@@ -241,7 +241,7 @@ const PeriodDownloads = ({
             }
           />
         )}
-        {savedFileName && <StatusLine>{`Saved ${savedFileName}.`}</StatusLine>}
+        {startedFileName && <StatusLine>{`Downloading ${startedFileName}. Your browser saves it under this name.`}</StatusLine>}
       </Stack>
     );
   })();

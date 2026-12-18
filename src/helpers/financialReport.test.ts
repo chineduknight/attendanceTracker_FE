@@ -1,9 +1,8 @@
 import {
-  attachmentFileName,
   defaultFinancialSummaryPeriod,
   financialReportFailure,
+  financialReportDownloadUrl,
   financialReportFileName,
-  isFormatContentType,
   readFinancialReportErrorBody,
   summaryPeriodIssue,
   toFinancialReportAvailability,
@@ -361,8 +360,8 @@ describe("toFinancialReportPreview", () => {
   });
 });
 
-describe("file names and types", () => {
-  it("falls back to the documented name", () => {
+describe("file names", () => {
+  it("is the name the server gives the file", () => {
     expect(financialReportFileName(PERIOD, "xlsx")).toBe("Financial_Report_2026-09-01_to_2026-09-30.xlsx");
     expect(financialReportFileName(PERIOD, "pdf")).toBe("Financial_Report_2026-09-01_to_2026-09-30.pdf");
   });
@@ -381,35 +380,37 @@ describe("file names and types", () => {
       "Financial_Report_2026-09-01_to_2026-09-30.xlsx",
     );
   });
+});
 
-  it("uses a safe Content-Disposition name with the right extension", () => {
-    expect(
-      attachmentFileName('attachment; filename="Financial_Report_2026-09-01_to_2026-09-30.xlsx"', "xlsx"),
-    ).toBe("Financial_Report_2026-09-01_to_2026-09-30.xlsx");
-    expect(attachmentFileName("attachment; filename*=UTF-8''Report_A.pdf", "pdf")).toBe("Report_A.pdf");
-    expect(attachmentFileName("attachment; filename=Report.pdf", "pdf")).toBe("Report.pdf");
+describe("financialReportDownloadUrl", () => {
+  const BASE = "https://api.example.test/api";
+  const path = (org = "org1", token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1In0.c2ln") =>
+    `/finance/${org}/ledger/reports/financial/download?token=${token}`;
+
+  it("joins the API base and the server's download path", () => {
+    expect(financialReportDownloadUrl(BASE, "org1", { downloadPath: path() })).toBe(`${BASE}${path()}`);
+    expect(financialReportDownloadUrl(`${BASE}/`, "org1", { downloadPath: path() })).toBe(`${BASE}${path()}`);
+    expect(financialReportDownloadUrl(BASE, "org1", { downloadPath: path("org1", "a%2Eb.c-d_e~f") })).toBe(
+      `${BASE}${path("org1", "a%2Eb.c-d_e~f")}`,
+    );
   });
 
   it.each([
-    ["no header", undefined],
-    ["the wrong extension", 'attachment; filename="Report.pdf"'],
-    ["a path", 'attachment; filename="../../Report.xlsx"'],
-    ["a hidden file", 'attachment; filename=".Report.xlsx"'],
-    ["spaces or other characters", 'attachment; filename="My Report.xlsx"'],
-    ["bad encoding", "attachment; filename*=UTF-8''%E0%A4%A.xlsx"],
-  ])("ignores a header with %s", (_label, header) => {
-    expect(attachmentFileName(header, "xlsx")).toBeNull();
-  });
-
-  it("checks the Content-Type against the format", () => {
-    expect(isFormatContentType("application/pdf", "pdf")).toBe(true);
-    expect(isFormatContentType("Application/PDF; charset=binary", "pdf")).toBe(true);
-    expect(
-      isFormatContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"),
-    ).toBe(true);
-    expect(isFormatContentType("application/pdf", "xlsx")).toBe(false);
-    expect(isFormatContentType("application/json; charset=utf-8", "pdf")).toBe(false);
-    expect(isFormatContentType(undefined, "pdf")).toBe(false);
+    ["no answer", BASE, null],
+    ["no path", BASE, {}],
+    ["a number", BASE, { downloadPath: 42 }],
+    ["another organisation", BASE, { downloadPath: path("org2") }],
+    ["another route", BASE, { downloadPath: "/finance/org1/ledger/reports/financial/export?token=x" }],
+    ["an absolute URL", BASE, { downloadPath: `https://evil.test${path()}` }],
+    ["a protocol-relative URL", BASE, { downloadPath: `//evil.test${path()}` }],
+    ["an empty token", BASE, { downloadPath: path("org1", "") }],
+    ["extra parameters", BASE, { downloadPath: `${path()}&from=2020-01-01` }],
+    ["a fragment", BASE, { downloadPath: `${path()}#x` }],
+    ["no API base", undefined, { downloadPath: path() }],
+    ["a relative API base", "/api", { downloadPath: path() }],
+    ["a script API base", ["javascript", "alert(1)//"].join(":"), { downloadPath: path() }],
+  ])("refuses %s", (_label, base, data) => {
+    expect(financialReportDownloadUrl(base, "org1", data)).toBeNull();
   });
 });
 
